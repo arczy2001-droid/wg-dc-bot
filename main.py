@@ -67,8 +67,53 @@ from deep_translator import DeeplTranslator, GoogleTranslator, MyMemoryTranslato
 
 DEEPL_API_KEY = os.getenv("DEEPL_API_KEY")
 
-# Cache w pamięci: message_id -> przetłumaczony tekst na PL
-_translation_cache: dict[int, str] = {}
+# Cache w pamięci: (message_id, target_lang) -> przetłumaczony tekst
+_translation_cache: dict[tuple[int, str], str] = {}
+
+LOCALE_TO_LANG: dict[str, tuple[str, str]] = {
+    "pl": ("pl", "pl-PL"),
+    "en-US": ("en", "en-US"),
+    "en-GB": ("en", "en-GB"),
+    "de": ("de", "de-DE"),
+    "es-ES": ("es", "es-ES"),
+    "fr": ("fr", "fr-FR"),
+    "it": ("it", "it-IT"),
+    "cs": ("cs", "cs-CZ"),
+    "sk": ("sk", "sk-SK"),
+    "uk": ("uk", "uk-UA"),
+    "ru": ("ru", "ru-RU"),
+    "pt-BR": ("pt", "pt-PT"),
+    "nl": ("nl", "nl-NL"),
+    "sv-SE": ("sv", "sv-SE"),
+    "ja": ("ja", "ja-JP"),
+    "zh-CN": ("zh-CN", "zh-CN"),
+    "tr": ("tr", "tr-TR"),
+    "hu": ("hu", "hu-HU"),
+    "ro": ("ro", "ro-RO"),
+}
+
+UI_LABELS: dict[str, tuple[str, str, str]] = {
+    # lang: (embed_title, missing_text, error_prefix)
+    "pl": ("🇵🇱 Tłumaczenie (PL)", "❌ Nie znaleziono tekstu do przetłumaczenia w tym poście.", "❌ Błąd podczas tłumaczenia"),
+    "en": ("🇬🇧 Translation (EN)", "❌ No text found to translate in this post.", "❌ Translation error"),
+    "de": ("🇩🇪 Übersetzung (DE)", "❌ Kein Text zum Übersetzen in diesem Beitrag gefunden.", "❌ Übersetzungsfehler"),
+    "es": ("🇪🇸 Traducción (ES)", "❌ No se encontró texto para traducir en esta publicación.", "❌ Error de traducción"),
+    "fr": ("🇫🇷 Traduction (FR)", "❌ Aucun texte à traduire trouvé dans ce message.", "❌ Erreur de traduction"),
+    "it": ("🇮🇹 Traduzione (IT)", "❌ Nessun testo da tradurre trovato in questo post.", "❌ Errore di traduzione"),
+    "cs": ("🇨🇿 Překlad (CS)", "❌ V tomto příspěvku nebyl nalezen žádný text k překladu.", "❌ Chyba překladu"),
+    "uk": ("🇺🇦 Переклад (UK)", "❌ У цьому повідомленні не знайдено тексту для перекладу.", "❌ Помилка перекладу"),
+}
+
+
+def _resolve_target_locale(locale: discord.Locale | str | None) -> tuple[str, str]:
+    raw = str(locale or "en-GB")
+    if raw in LOCALE_TO_LANG:
+        return LOCALE_TO_LANG[raw]
+    prefix = raw.split("-")[0].lower()
+    for k, v in LOCALE_TO_LANG.items():
+        if k.split("-")[0].lower() == prefix:
+            return v
+    return ("en", "en-GB")
 
 
 def _split_for_translator(text: str, max_len: int = 450) -> list[str]:
@@ -104,46 +149,54 @@ def _split_for_translator(text: str, max_len: int = 450) -> list[str]:
     return chunks
 
 
-def _translate_chunk_sync(chunk: str) -> str:
+def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) -> str:
     if DEEPL_API_KEY:
         try:
+            deepl_target = "en" if target_lang == "en" else target_lang.lower()
             return DeeplTranslator(
                 api_key=DEEPL_API_KEY,
                 source="auto",
-                target="pl",
+                target=deepl_target,
                 use_free_api=True,
             ).translate(chunk)
         except Exception as e:
-            print(f"[DeepL] Błąd tłumaczenia, przełączam na fallback: {e}")
+            print(f"[DeepL] Błąd tłumaczenia ({target_lang}), fallback: {e}")
 
     try:
-        translated = GoogleTranslator(source="auto", target="pl").translate(chunk)
+        translated = GoogleTranslator(source="auto", target=target_lang).translate(chunk)
         if translated:
             return translated
     except Exception as e:
-        print(f"[GoogleTranslator] Błąd tłumaczenia, przełączam na MyMemory: {e}")
+        print(f"[GoogleTranslator] Błąd tłumaczenia ({target_lang}), fallback: {e}")
 
-    return MyMemoryTranslator(source="en-GB", target="pl-PL").translate(chunk)
+    return MyMemoryTranslator(source="autodetect", target=mymemory_target).translate(chunk)
 
 
-def _translate_sync(text: str) -> str:
+def _translate_sync(text: str, target_lang: str, mymemory_target: str) -> str:
     chunks = _split_for_translator(text, max_len=450)
     if not chunks:
         return ""
-    translated_chunks = [_translate_chunk_sync(c) or "" for c in chunks]
+    translated_chunks = [_translate_chunk_sync(c, target_lang, mymemory_target) or "" for c in chunks]
     return "\n".join(part for part in translated_chunks if part).strip()
 
 
-async def translate_to_pl(text: str, message_id: int | None = None) -> str:
-    if message_id is not None and message_id in _translation_cache:
-        return _translation_cache[message_id]
+async def translate_for_locale(
+    text: str,
+    locale: discord.Locale | str | None,
+    message_id: int | None = None,
+) -> tuple[str, str]:
+    target_lang, mymemory_target = _resolve_target_locale(locale)
+    cache_key = (message_id, target_lang) if message_id is not None else None
 
-    translated = await asyncio.to_thread(_translate_sync, text)
+    if cache_key is not None and cache_key in _translation_cache:
+        return _translation_cache[cache_key], target_lang
 
-    if message_id is not None and translated:
-        _translation_cache[message_id] = translated
+    translated = await asyncio.to_thread(_translate_sync, text, target_lang, mymemory_target)
 
-    return translated
+    if cache_key is not None and translated:
+        _translation_cache[cache_key] = translated
+
+    return translated, target_lang
 
 
 class TranslateView(discord.ui.View):
@@ -151,13 +204,23 @@ class TranslateView(discord.ui.View):
         super().__init__(timeout=None)
 
     @discord.ui.button(
-        label="Przetłumacz",
+        label="Translate",
         style=discord.ButtonStyle.success,
         custom_id="wg_dc_bot:translate_post_pl:v1",
     )
     async def translate_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
+        target_lang, _ = _resolve_target_locale(interaction.locale)
+        embed_title, missing_text, error_prefix = UI_LABELS.get(
+            target_lang,
+            (
+                f"🌐 Translation ({target_lang.upper()})",
+                "❌ No text found to translate in this post.",
+                "❌ Translation error",
+            ),
+        )
+
         source_text = (interaction.message.content or "").strip()
 
         if not source_text and interaction.message.embeds:
@@ -166,7 +229,7 @@ class TranslateView(discord.ui.View):
 
         if not source_text:
             await interaction.response.send_message(
-                "❌ Nie znaleziono tekstu do przetłumaczenia w tym poście.",
+                missing_text,
                 ephemeral=True,
             )
             return
@@ -175,16 +238,23 @@ class TranslateView(discord.ui.View):
 
         try:
             msg_id = interaction.message.id if interaction.message else None
-            translated = await translate_to_pl(source_text, message_id=msg_id)
+            translated, resolved_lang = await translate_for_locale(
+                source_text, interaction.locale, message_id=msg_id
+            )
         except Exception as e:
             await interaction.followup.send(
-                f"❌ Błąd podczas tłumaczenia: `{e}`",
+                f"{error_prefix}: `{e}`",
                 ephemeral=True,
             )
             return
 
+        title = (
+            UI_LABELS[resolved_lang][0]
+            if resolved_lang in UI_LABELS
+            else f"🌐 Translation ({resolved_lang.upper()})"
+        )
         result_embed = discord.Embed(
-            title="🇵🇱 Tłumaczenie (PL)",
+            title=title,
             description=(translated or "")[:4096],
             color=discord.Color.green(),
         )
@@ -547,7 +617,7 @@ class MyBot(commands.Bot):
 bot = MyBot()
 
 
-@bot.tree.command(name="translator", description="Publikuje post z zielonym przyciskiem tłumaczenia na język polski")
+@bot.tree.command(name="translator", description="Publikuje post z zielonym przyciskiem Translate (tłumaczy na język Discorda czytającego)")
 @app_commands.describe(tresc="Treść posta do opublikowania")
 @app_commands.checks.has_permissions(administrator=True)
 async def translator_post_command(interaction: discord.Interaction, tresc: str):
