@@ -70,26 +70,19 @@ DEEPL_API_KEY = os.getenv("DEEPL_API_KEY")
 # Cache w pamięci: (message_id, target_lang) -> przetłumaczony tekst
 _translation_cache: dict[tuple[int, str], str] = {}
 
+# Obsługiwane języki podstawowe:
+# pl (Polski), en (Angielski), de (Niemiecki), cs (Czeski), hu (Węgierski), es (Hiszpański)
 LOCALE_TO_LANG: dict[str, tuple[str, str]] = {
     "pl": ("pl", "pl-PL"),
+    "en": ("en", "en-GB"),
     "en-US": ("en", "en-US"),
     "en-GB": ("en", "en-GB"),
     "de": ("de", "de-DE"),
-    "es-ES": ("es", "es-ES"),
-    "fr": ("fr", "fr-FR"),
-    "it": ("it", "it-IT"),
     "cs": ("cs", "cs-CZ"),
-    "sk": ("sk", "sk-SK"),
-    "uk": ("uk", "uk-UA"),
-    "ru": ("ru", "ru-RU"),
-    "pt-BR": ("pt", "pt-PT"),
-    "nl": ("nl", "nl-NL"),
-    "sv-SE": ("sv", "sv-SE"),
-    "ja": ("ja", "ja-JP"),
-    "zh-CN": ("zh-CN", "zh-CN"),
-    "tr": ("tr", "tr-TR"),
     "hu": ("hu", "hu-HU"),
-    "ro": ("ro", "ro-RO"),
+    "es": ("es", "es-ES"),
+    "es-ES": ("es", "es-ES"),
+    "es-419": ("es", "es-ES"),
 }
 
 UI_LABELS: dict[str, tuple[str, str, str]] = {
@@ -97,11 +90,9 @@ UI_LABELS: dict[str, tuple[str, str, str]] = {
     "pl": ("🇵🇱 Tłumaczenie (PL)", "❌ Nie znaleziono tekstu do przetłumaczenia w tym poście.", "❌ Błąd podczas tłumaczenia"),
     "en": ("🇬🇧 Translation (EN)", "❌ No text found to translate in this post.", "❌ Translation error"),
     "de": ("🇩🇪 Übersetzung (DE)", "❌ Kein Text zum Übersetzen in diesem Beitrag gefunden.", "❌ Übersetzungsfehler"),
-    "es": ("🇪🇸 Traducción (ES)", "❌ No se encontró texto para traducir en esta publicación.", "❌ Error de traducción"),
-    "fr": ("🇫🇷 Traduction (FR)", "❌ Aucun texte à traduire trouvé dans ce message.", "❌ Erreur de traduction"),
-    "it": ("🇮🇹 Traduzione (IT)", "❌ Nessun testo da tradurre trovato in questo post.", "❌ Errore di traduzione"),
     "cs": ("🇨🇿 Překlad (CS)", "❌ V tomto příspěvku nebyl nalezen žádný text k překladu.", "❌ Chyba překladu"),
-    "uk": ("🇺🇦 Переклад (UK)", "❌ У цьому повідомленні не знайдено тексту для перекладу.", "❌ Помилка перекладу"),
+    "hu": ("🇭🇺 Fordítás (HU)", "❌ Nem található lefordítható szöveg ebben a bejegyzésben.", "❌ Fordítási hiba"),
+    "es": ("🇪🇸 Traducción (ES)", "❌ No se encontró texto para traducir en esta publicación.", "❌ Error de traducción"),
 }
 
 
@@ -110,9 +101,8 @@ def _resolve_target_locale(locale: discord.Locale | str | None) -> tuple[str, st
     if raw in LOCALE_TO_LANG:
         return LOCALE_TO_LANG[raw]
     prefix = raw.split("-")[0].lower()
-    for k, v in LOCALE_TO_LANG.items():
-        if k.split("-")[0].lower() == prefix:
-            return v
+    if prefix in LOCALE_TO_LANG:
+        return LOCALE_TO_LANG[prefix]
     return ("en", "en-GB")
 
 
@@ -152,24 +142,26 @@ def _split_for_translator(text: str, max_len: int = 450) -> list[str]:
 def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) -> str:
     if DEEPL_API_KEY:
         try:
-            deepl_target = "en" if target_lang == "en" else target_lang.lower()
             return DeeplTranslator(
                 api_key=DEEPL_API_KEY,
                 source="auto",
-                target=deepl_target,
+                target=target_lang.lower(),
                 use_free_api=True,
             ).translate(chunk)
         except Exception as e:
-            print(f"[DeepL] Błąd tłumaczenia ({target_lang}), fallback: {e}")
+            print(f"[DeepL] Błąd tłumaczenia ({target_lang}), fallback: {str(e)[:300]}")
 
     try:
         translated = GoogleTranslator(source="auto", target=target_lang).translate(chunk)
         if translated:
             return translated
     except Exception as e:
-        print(f"[GoogleTranslator] Błąd tłumaczenia ({target_lang}), fallback: {e}")
+        print(f"[GoogleTranslator] Błąd tłumaczenia ({target_lang}), fallback: {str(e)[:300]}")
 
-    return MyMemoryTranslator(source="autodetect", target=mymemory_target).translate(chunk)
+    try:
+        return MyMemoryTranslator(source="en-GB", target=mymemory_target).translate(chunk)
+    except Exception as e:
+        raise RuntimeError(f"Brak działającego translatora dla '{target_lang}' ({type(e).__name__})") from e
 
 
 def _translate_sync(text: str, target_lang: str, mymemory_target: str) -> str:
@@ -214,11 +206,7 @@ class TranslateView(discord.ui.View):
         target_lang, _ = _resolve_target_locale(interaction.locale)
         embed_title, missing_text, error_prefix = UI_LABELS.get(
             target_lang,
-            (
-                f"🌐 Translation ({target_lang.upper()})",
-                "❌ No text found to translate in this post.",
-                "❌ Translation error",
-            ),
+            UI_LABELS["en"],
         )
 
         source_text = (interaction.message.content or "").strip()
@@ -242,17 +230,14 @@ class TranslateView(discord.ui.View):
                 source_text, interaction.locale, message_id=msg_id
             )
         except Exception as e:
+            err_text = f"{error_prefix}: `{str(e)[:1500]}`"
             await interaction.followup.send(
-                f"{error_prefix}: `{e}`",
+                err_text[:2000],
                 ephemeral=True,
             )
             return
 
-        title = (
-            UI_LABELS[resolved_lang][0]
-            if resolved_lang in UI_LABELS
-            else f"🌐 Translation ({resolved_lang.upper()})"
-        )
+        title = UI_LABELS.get(resolved_lang, UI_LABELS["en"])[0]
         result_embed = discord.Embed(
             title=title,
             description=(translated or "")[:4096],
