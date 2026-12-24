@@ -147,7 +147,7 @@ def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) ->
     # DeepL Free API kończy się na ':fx' i używa api-free.deepl.com;
     # płatny plan używa api.deepl.com (use_free_api=False).
     use_free = api_key.endswith(":fx")
-    deepl_target = mymemory_target.upper() if target_lang == "en" else target_lang.upper()
+    deepl_target = target_lang.lower()
 
     try:
         translated = DeeplTranslator(
