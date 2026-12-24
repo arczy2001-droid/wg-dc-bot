@@ -3,6 +3,7 @@ load_dotenv()
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+import json
 import os
 import sqlite3
 import re
@@ -11,8 +12,9 @@ from typing import Optional
 import asyncio
 import difflib
 import aiohttp
+import urllib.parse
+import urllib.request
 from urllib.parse import urlparse, quote
-from deep_translator import DeeplTranslator
 
 from setup_wizard import (
     setup as setup_command,
@@ -63,9 +65,7 @@ OCR_API_KEY = os.getenv("OCR_SPACE_API_KEY")
 DB_PATH = "gildia.db"
 DEEPL_API_KEY = os.getenv("DEEPL_API_KEY")
 
-from deep_translator import DeeplTranslator
 
-DEEPL_API_KEY = os.getenv("DEEPL_API_KEY")
 
 # Cache w pamięci: (message_id, target_lang) -> przetłumaczony tekst
 _translation_cache: dict[tuple[int, str], str] = {}
@@ -144,18 +144,33 @@ def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) ->
     if not api_key:
         raise RuntimeError("Brak DEEPL_API_KEY w środowisku / .env")
 
-    # DeepL Free API kończy się na ':fx' i używa api-free.deepl.com;
-    # płatny plan używa api.deepl.com (use_free_api=False).
-    use_free = api_key.endswith(":fx")
-    deepl_target = target_lang.lower()
+    base_url = (
+        "https://api-free.deepl.com/v2/translate"
+        if api_key.endswith(":fx")
+        else "https://api.deepl.com/v2/translate"
+    )
+    deepl_target = mymemory_target.upper() if target_lang == "en" else target_lang.upper()
+
+    payload = urllib.parse.urlencode({
+        "text": chunk,
+        "target_lang": deepl_target,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        base_url,
+        data=payload,
+        headers={
+            "Authorization": f"DeepL-Auth-Key {api_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
 
     try:
-        translated = DeeplTranslator(
-            api_key=api_key,
-            source="auto",
-            target=deepl_target,
-            use_free_api=use_free,
-        ).translate(chunk)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        translations = data.get("translations") or []
+        translated = (translations[0].get("text") or "").strip() if translations else ""
         if translated:
             return translated
         raise RuntimeError("DeepL zwrócił pusty wynik")
