@@ -142,7 +142,7 @@ def _split_for_translator(text: str, max_len: int = 450) -> list[str]:
 def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) -> str:
     if DEEPL_API_KEY:
         try:
-            deepl_target = mymemory_target.upper() if target_lang == "en" else target_lang.upper()
+            deepl_target = "en" if target_lang == "en" else target_lang.lower()
             return DeeplTranslator(
                 api_key=DEEPL_API_KEY,
                 source="auto",
