@@ -616,17 +616,44 @@ class MyBot(commands.Bot):
 bot = MyBot()
 
 
-@bot.tree.command(name="translator", description="Publikuje post z zielonym przyciskiem Translate (tłumaczy na język Discorda czytającego)")
-@app_commands.describe(tresc="Treść posta do opublikowania")
+@bot.tree.command(name="translate", description="Wysyła post na wybrany kanał z zielonym przyciskiem Translate")
+@app_commands.describe(
+    kanal="Kanał docelowy, na którym ma zostać opublikowany post",
+    tresc="Treść posta do opublikowania",
+)
 @app_commands.checks.has_permissions(administrator=True)
-async def translator_post_command(interaction: discord.Interaction, tresc: str):
+async def translator_post_command(
+    interaction: discord.Interaction,
+    kanal: discord.TextChannel,
+    tresc: str,
+):
     if not interaction.guild or not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.administrator:
         await interaction.response.send_message(
             "❌ Tej komendy mogą używać wyłącznie osoby z uprawnieniem **Administrator** na serwerze.",
             ephemeral=True,
         )
         return
-    await interaction.response.send_message(content=tresc, view=TranslateView())
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        await kanal.send(content=tresc, view=TranslateView())
+    except discord.Forbidden:
+        await interaction.followup.send(
+            f"❌ Brak uprawnień do wysyłania wiadomości na kanale {kanal.mention}.",
+            ephemeral=True,
+        )
+        return
+    except discord.HTTPException as e:
+        await interaction.followup.send(
+            f"❌ Nie udało się wysłać posta na {kanal.mention}: `{str(e)[:500]}`",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.followup.send(
+        f"✅ Opublikowano post na kanale {kanal.mention}.",
+        ephemeral=True,
+    )
 
 
 #    Globalny handler błędów komend (np. brak uprawnień)
