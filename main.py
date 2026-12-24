@@ -142,10 +142,11 @@ def _split_for_translator(text: str, max_len: int = 450) -> list[str]:
 def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) -> str:
     if DEEPL_API_KEY:
         try:
+            deepl_target = mymemory_target.upper() if target_lang == "en" else target_lang.upper()
             return DeeplTranslator(
                 api_key=DEEPL_API_KEY,
                 source="auto",
-                target=target_lang.lower(),
+                target=deepl_target,
                 use_free_api=True,
             ).translate(chunk)
         except Exception as e:
@@ -158,8 +159,11 @@ def _translate_chunk_sync(chunk: str, target_lang: str, mymemory_target: str) ->
     except Exception as e:
         print(f"[GoogleTranslator] Błąd tłumaczenia ({target_lang}), fallback: {str(e)[:300]}")
 
+    if target_lang == "en":
+        return chunk
+
     try:
-        return MyMemoryTranslator(source="en-GB", target=mymemory_target).translate(chunk)
+        return MyMemoryTranslator(source="autodetect", target=mymemory_target).translate(chunk)
     except Exception as e:
         raise RuntimeError(f"Brak działającego translatora dla '{target_lang}' ({type(e).__name__})") from e
 
